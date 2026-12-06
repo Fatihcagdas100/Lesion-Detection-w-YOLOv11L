@@ -1,0 +1,26 @@
+# Veri (INbreast yeniden dağıtılamaz) ve üretilen veri setleri
+data/
+datasets/
+
+# Eğitim çıktıları ve ağırlıklar
+runs/
+models/
+results/
+*.pt
+*.pth
+*.onnx
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.venv/
+venv/
+.ipynb_checkpoints/
+
+# IDE / OS
+.vscode/
+.idea/
+Thumbs.db
+.DS_Store

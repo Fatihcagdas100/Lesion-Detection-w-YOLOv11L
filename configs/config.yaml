@@ -1,0 +1,139 @@
+# =============================================================================
+# Mamografi Lezyon Tespiti - ana yapılandırma dosyası
+# Tüm göreli yollar repo köküne göre çözülür.
+# Herhangi bir değer komut satırından ezilebilir:
+#   python main.py det-train --set detection.train.batch=4 --set device=0
+# =============================================================================
+seed: 42
+device: auto            # auto | cpu | 0 | 0,1
+
+paths:
+  inbreast_root: data/raw/INbreast    # içinde AllDICOMs/, AllXML/, INbreast.csv (veya .xls)
+  interim: data/interim               # DICOM -> PNG dönüşümü + metadata.json
+  processed: data/processed           # ROI kırpılmış görüntüler + splits.json
+  roi_labels: data/roi_labels         # ROI modeli için elle etiketlenmiş meme kutuları
+  datasets: datasets                  # YOLO formatındaki eğitim veri setleri
+  runs: runs                          # eğitim çıktıları (ultralytics run klasörleri)
+  models: models                      # nihai ağırlıklar
+  results: results                    # metrik tabloları ve tahminler
+
+# -----------------------------------------------------------------------------
+# 2.1 Veri seti (INbreast)
+# -----------------------------------------------------------------------------
+inbreast:
+  dicom_dir: AllDICOMs
+  xml_dir: AllXML
+  metadata_file: null       # null -> kök dizinde INbreast.csv / INbreast.xls(x) aranır
+  csv_sep: ";"
+  # Sınıf adı -> INbreast XML'indeki ROI "Name" değerleri (büyük/küçük harf duyarsız)
+  classes:
+    mass: [Mass]
+    calcification: [Calcification, Calcifications, Cluster]
+  point_box_size: 16        # tek noktalı işaretlemeler (ör. mikrokalsifikasyon) için kutu kenarı (px)
+  min_box_size: 8           # bundan küçük kutular bu boyuta genişletilir (px)
+  intensity_percentiles: [0.5, 99.5]   # 14-bit DICOM -> 8-bit normalizasyonu
+
+split:                      # hasta bazında, yoğunluğa göre tabakalı bölme
+  train: 0.70
+  val: 0.15
+  test: 0.15
+
+clahe:                      # 2.1.4 Filtreleme teknikleri
+  enabled: true
+  clip_limit: 2.0
+  tile_grid: [8, 8]
+  apply_to: [density, detection]
+
+augment:                    # 90 derecelik rotasyonlarla veri çoğaltımı
+  rotations: [0, 90, 180, 270]
+  # Rapordaki veri hacmini korumak için tüm bölümlere uygulanır. Bölme ÖNCE hasta
+  # bazında yapıldığı için aynı görüntünün kopyaları farklı bölümlere sızmaz.
+  splits: [train, val, test]
+
+# -----------------------------------------------------------------------------
+# 2.1.2 Meme segmentasyonu / ilgi alanı (ROI) çıkarımı - Faster R-CNN
+# -----------------------------------------------------------------------------
+roi:
+  num_label_images: 100
+  arch: fasterrcnn_resnet50_fpn_v2     # alternatif: fasterrcnn_mobilenet_v3_large_fpn
+  pretrained: true                      # COCO ön-eğitimli ağırlıklar
+  epochs: 25
+  batch: 2
+  lr: 0.005
+  max_side: 1333                        # eğitim/çıkarım öncesi küçültme (uzun kenar, px)
+  val_fraction: 0.2
+  score_thresh: 0.5
+  margin: 0.02                          # kırpma kutusuna eklenecek pay (kenar oranı)
+  min_lesion_visibility: 0.5            # kırpmadan sonra lezyonun görünür kalması gereken oran
+  include_lesions: true                 # veri seti oluştururken kırpma kutusunu etiketli lezyonları kapsayacak şekilde genişlet
+
+# -----------------------------------------------------------------------------
+# 2.2 Yoğunluk sınıflandırma - YOLO11L-cls (Tablo 1)
+# -----------------------------------------------------------------------------
+density:
+  model: yolo11l-cls.pt
+  save_max_side: 1024       # veri setine kaydedilen görüntülerin uzun kenarı
+  pad_to_square: true       # ultralytics'in merkez kırpması dokuyu kesmesin diye kare dolgu
+  train:
+    imgsz: 640
+    batch: 16
+    epochs: 100
+    dropout: 0.4
+    patience: 15
+    lr0: 0.001
+    optimizer: AdamW
+    weight_decay: 0.0005
+    momentum: 0.9
+
+# -----------------------------------------------------------------------------
+# 2.3 Yoğunluğa özel kitle/kalsifikasyon tespiti - YOLO11L (Tablo 2)
+# -----------------------------------------------------------------------------
+detection:
+  model: yolo11l.pt
+  densities: [A, B, C, D]
+  tile:                     # 2.1.3 Tiling metodu
+    size: 1024
+    overlap: 0.2
+    min_visibility: 0.3     # karoya düşen kutunun en az bu oranı görünürse etiket olarak tutulur
+    negative_ratio: 0.1     # pozitif karo başına tutulacak lezyonsuz karo oranı
+  train:
+    epochs: 100
+    imgsz: 1024
+    batch: 8                # 8 GB GPU'da OOM olursa 2-4'e düşürün veya -1 (otomatik) verin
+    optimizer: AdamW
+    warmup_epochs: 5
+    patience: 15
+    cos_lr: true
+    lr0: 0.0002
+    lrf: 0.01
+
+# -----------------------------------------------------------------------------
+# 2.4 Yapay Arı Kolonisi (ABC) ile hiper parametre optimizasyonu (Tablo 3)
+# -----------------------------------------------------------------------------
+abc:
+  n_employed: 10            # işçi arı = besin kaynağı sayısı
+  n_onlookers: 10           # gözcü arı
+  limit: 5                  # gelişme olmazsa kaynağın terk edildiği deneme sayısı
+  max_cycles: 100
+  max_evaluations: null     # toplam eğitim bütçesi (null = sınırsız, yalnızca max_cycles)
+  eval_train:               # her uygunluk değerlendirmesinde detection.train ayarlarını ezer
+    epochs: 30
+    patience: 10
+    fraction: 1.0
+  keep_eval_weights: false  # değerlendirme ağırlıklarını silerek disk tasarrufu
+  search_space:
+    lr0:          {low: 1.0e-5, high: 1.0e-2, log: true}
+    lrf:          {low: 1.0e-3, high: 1.0e-1, log: true}
+    momentum:     {low: 0.70,   high: 0.95}
+    weight_decay: {low: 1.0e-5, high: 1.0e-2, log: true}
+    dropout:      {low: 0.0,    high: 0.5}
+    box:          {low: 0.02,   high: 0.5}
+    cls:          {low: 0.2,    high: 4.0}
+
+# -----------------------------------------------------------------------------
+# Uçtan uca çıkarım
+# -----------------------------------------------------------------------------
+inference:
+  conf: 0.25
+  iou: 0.5
+  stage: auto               # auto: ABC ağırlıkları varsa onlar, yoksa base | base | abc

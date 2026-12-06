@@ -1,0 +1,14 @@
+# PyTorch: GPU için CUDA'lı sürümü https://pytorch.org/get-started/locally/ adresindeki komutla kurun, ör.
+#   pip install torch torchvision --index-url https://download.pytorch.org/whl/cu124
+torch>=2.2
+torchvision>=0.17
+ultralytics>=8.3.0      # YOLO11 (yolo11l.pt, yolo11l-cls.pt)
+opencv-python>=4.8
+pydicom>=2.4
+numpy>=1.24
+pandas>=2.0
+xlrd>=2.0               # yalnızca INbreast.xls okunacaksa
+openpyxl>=3.1           # yalnızca INbreast.xlsx okunacaksa
+PyYAML>=6.0
+tqdm>=4.65
+pytest>=7.0
