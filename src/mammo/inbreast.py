@@ -6,6 +6,12 @@ Expected layout (official INbreast release)::
         AllDICOMs/20586908_6c613a14b80a8591_MG_R_CC_ANON.dcm
         AllXML/20586908.xml
         INbreast.csv   (or INbreast.xls / .xlsx)
+        annotated_ids.txt   (optional, see below)
+
+If only part of ``AllXML`` is available, ``annotated_ids.txt`` lists (one file id per line) every
+image that has an XML in the full release. Images on that list whose XML is missing are marked
+``annotated: False`` so they are kept for density classification but never used as lesion-free
+detection samples. Without the file every image without an XML is treated as normal.
 
 File names encode ``<file_id>_<patient_hash>_MG_<laterality>_<view>_ANON.dcm``; the patient
 hash is used to split the data at patient level.
@@ -117,6 +123,21 @@ def load_metadata_table(root: Path, name: str | None, sep: str = ";") -> dict[st
     return table
 
 
+def load_annotated_ids(root: Path, name: str | None) -> set[str] | None:
+    """File ids that have an XML in the full release, or ``None`` if no list is available."""
+    if name:
+        p = Path(name)
+        p = p if p.is_absolute() else root / p
+        if not p.exists():
+            raise FileNotFoundError(p)
+    else:
+        p = root / "annotated_ids.txt"
+        if not p.exists():
+            return None
+    ids = {line.strip() for line in p.read_text(encoding="utf-8").splitlines()}
+    return {i for i in ids if i and not i.startswith("#")}
+
+
 # ----------------------------------------------------------------------------- main step
 def prepare_inbreast(cfg: dict) -> Path:
     """Convert INbreast to PNG + ``metadata.json`` with lesion boxes in pixel coordinates."""
@@ -132,6 +153,7 @@ def prepare_inbreast(cfg: dict) -> Path:
         raise FileNotFoundError(f"No DICOM files under {root}")
     xml_files = {p.stem: p for p in (xml_dir.rglob("*.xml") if xml_dir.exists() else root.rglob("*.xml"))}
     table = load_metadata_table(root, icfg.get("metadata_file"), icfg.get("csv_sep", ";"))
+    expected_xml = load_annotated_ids(root, icfg.get("annotated_ids_file"))
 
     name_to_class = {}
     for cls_idx, (cls_name, aliases) in enumerate(icfg["classes"].items()):
@@ -151,12 +173,15 @@ def prepare_inbreast(cfg: dict) -> Path:
         imwrite(img_dir / f"{fid}.png", img)
 
         lesions = []
+        # an image whose XML should exist but is missing or unreadable has unknown lesions
+        annotated = fid in xml_files or expected_xml is None or fid not in expected_xml
         if fid in xml_files:
             try:
                 rois = parse_xml(xml_files[fid])
             except Exception as exc:  # noqa: BLE001 - a broken XML should not stop the run
-                print(f"[warn] could not parse {xml_files[fid].name}: {exc}")
+                print(f"[warn] could not parse {xml_files[fid].name}: {exc} - excluded from detection")
                 rois = []
+                annotated = False
             for roi in rois:
                 hit = name_to_class.get(roi["name"].lower())
                 if hit is None:
@@ -182,6 +207,7 @@ def prepare_inbreast(cfg: dict) -> Path:
                 "width": w,
                 "height": h,
                 "image": f"images/{fid}.png",
+                "annotated": annotated,
                 "lesions": lesions,
             }
         )
@@ -194,6 +220,9 @@ def prepare_inbreast(cfg: dict) -> Path:
     print(f"\n{len(records)} images, {len({r['patient'] for r in records})} patients")
     print("density:", dict(sorted(dens.items(), key=lambda kv: str(kv[0]))))
     print("lesion boxes per class:", dict(class_counts))
+    unknown = sum(not r["annotated"] for r in records)
+    if unknown:
+        print(f"{unknown} images have no lesion annotations (XML missing) - excluded from detection")
     if ignored_names:
         print("ignored ROI names (not mapped in config):", dict(ignored_names))
     return out_dir / "metadata.json"

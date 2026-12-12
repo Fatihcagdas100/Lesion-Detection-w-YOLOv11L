@@ -56,7 +56,8 @@ def build_detection_datasets(cfg: dict, densities=None) -> dict:
     summary = {}
 
     for letter in densities:
-        recs = [r for r in meta["images"] if r["density"] == letter]
+        # images whose annotations are unknown would become false "lesion-free" samples
+        recs = [r for r in meta["images"] if r["density"] == letter and r.get("annotated", True)]
         out = det_dataset_dir(cfg, letter)
         if out.exists():
             shutil.rmtree(out)

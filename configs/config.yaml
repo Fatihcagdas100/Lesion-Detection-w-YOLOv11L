@@ -25,6 +25,9 @@ inbreast:
   xml_dir: AllXML
   metadata_file: null       # null -> kök dizinde INbreast.csv / INbreast.xls(x) aranır
   csv_sep: ";"
+  # AllXML eksikse: tam sürümde XML'i olan dosya id'leri (satır başına bir id).
+  # Listede olup XML'i bulunmayan görüntüler tespitten çıkarılır, yoğunlukta kullanılır.
+  annotated_ids_file: null  # null -> kök dizinde annotated_ids.txt varsa kullanılır
   # Sınıf adı -> INbreast XML'indeki ROI "Name" değerleri (büyük/küçük harf duyarsız)
   classes:
     mass: [Mass]
