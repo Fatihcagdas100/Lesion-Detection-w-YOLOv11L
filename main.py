@@ -51,6 +51,9 @@ def main(argv=None):
     p.add_argument("--density", **dens)
     p.add_argument("--stage", choices=["base", "abc"], default="base",
                    help="base = Table 2 params, abc = params found by the ABC search")
+    sub.add_parser("whole-build", parents=[common], help="9b. build the whole-breast (downscaled) mass dataset")
+    p = sub.add_parser("whole-train", parents=[common], help="10b. train the whole-breast mass detector")
+    p.add_argument("--stage", choices=["base", "abc"], default="base")
     p = sub.add_parser("abc", parents=[common], help="11. ABC hyper-parameter search (then det-train --stage abc)")
     p.add_argument("--density", **dens)
     p.add_argument("--no-final-train", action="store_true", help="only search, do not train the final model")
@@ -58,6 +61,15 @@ def main(argv=None):
     p.add_argument("--density", **dens)
     p.add_argument("--stages", nargs="+", default=["base", "abc"], choices=["base", "abc"])
     p.add_argument("--split", default="test", choices=["val", "test"])
+    p = sub.add_parser("froc", parents=[common], help="image-level FROC: scan whole breasts tile by tile")
+    p.add_argument("--split", default="val", choices=["val", "test"])
+    p.add_argument("--stage", choices=["base", "abc"], default="base")
+    p.add_argument("--weights", default=None,
+                   help="tile detector weights (default: models/detection/<stage>/all.pt; 'none' = skip)")
+    p.add_argument("--whole-weights", default=None,
+                   help="whole-breast detector weights (default: models/detection/<stage>/whole.pt if "
+                        "whole.enabled and present; 'none' = skip)")
+    p.add_argument("--name", default=None, help="output file stem in results/ (default: froc_<split>)")
     p = sub.add_parser("predict", parents=[common], help="end-to-end inference on DICOM/PNG files")
     p.add_argument("--source", required=True, help="image file or directory")
     p.add_argument("--out", default=None, help="output directory (default: results/predictions)")
@@ -100,6 +112,12 @@ def main(argv=None):
         from mammo.detection import train_detector
         for letter in _groups(args, cfg):
             train_detector(cfg, letter, args.stage)
+    elif args.cmd == "whole-build":
+        from mammo.whole import build_whole_dataset
+        build_whole_dataset(cfg)
+    elif args.cmd == "whole-train":
+        from mammo.whole import train_whole
+        train_whole(cfg, args.stage)
     elif args.cmd == "abc":
         from mammo.detection import train_detector
         from mammo.hpo import optimize_density
@@ -110,6 +128,20 @@ def main(argv=None):
     elif args.cmd == "evaluate":
         from mammo.detection import evaluate_detectors
         evaluate_detectors(cfg, _groups(args, cfg), args.stages, args.split)
+    elif args.cmd == "froc":
+        from mammo.detection import POOLED, det_weights
+        from mammo.evaluation import evaluate_images
+        from mammo.whole import whole_enabled, whole_weights
+
+        def pick(given, default):
+            if given is not None:
+                return None if given.lower() == "none" else given
+            return default
+
+        weights = pick(args.weights, det_weights(cfg, POOLED, args.stage))
+        ww = whole_weights(cfg, args.stage)
+        whole = pick(args.whole_weights, ww if whole_enabled(cfg) and ww.exists() else None)
+        evaluate_images(cfg, weights, args.split, args.name, whole)
     elif args.cmd == "predict":
         from mammo.pipeline import predict
         predict(cfg, args.source, args.out, args.stage)

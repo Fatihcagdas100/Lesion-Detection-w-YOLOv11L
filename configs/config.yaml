@@ -102,17 +102,18 @@ detection:
   pooled: true              # true: tüm yoğunluklar için tek model; false: yoğunluk başına ayrı model
   densities: [A, B, C, D]   # pooled: false iken (veya --density ile) kullanılır
   tile:                     # 2.1.3 Tiling metodu
-    size: 1024
+    size: 640               # karolar küçültülmeden kesilir: kalsifikasyonlar tam çözünürlükte kalır
     overlap: 0.2
     min_visibility: 0.3     # karoya düşen kutunun en az bu oranı görünürse etiket olarak tutulur
     negative_ratio: 0.1     # pozitif karo başına tutulacak lezyonsuz karo oranı
   train:
-    epochs: 100
-    imgsz: 1024
-    batch: 8                # 8 GB GPU'da OOM olursa 2-4'e düşürün veya -1 (otomatik) verin
+    epochs: 30              # offline 8 görünüm: 1 epoch = orijinal veride 8 tur (~15 dk/epoch, RTX 4060)
+    imgsz: 640              # = tile.size (1024 px YOLO26l-P2 ile 8 GB GPU'ya sığmadı)
+    batch: 4                # RTX 4060 8 GB + YOLO26l-P2 @640: batch 8 belleği taşırıp ~2.3x yavaşlatıyor (tepe 5.4 GB @4)
     optimizer: AdamW
-    warmup_epochs: 5
-    patience: 15
+    warmup_epochs: 2
+    close_mosaic: 5         # son 5 epoch mosaic kapalı
+    patience: 10
     cos_lr: true
     lr0: 0.0002
     lrf: 0.01
@@ -124,6 +125,39 @@ detection:
     scale: 0.25             # varsayılan 0.5 küçük kalsifikasyon kutularını yok edebiliyordu
     fliplr: 0.5
     flipud: 0.5             # meme yönü offline rotasyonlarla zaten değişiyor
+
+# -----------------------------------------------------------------------------
+# 2.3b Kitle tespiti - memenin tamamı küçültülerek (iki ölçekli tespit)
+#   Karolar tam çözünürlükte: kalsifikasyon için iyi, ama 640 px karo kitleleri bölüyor
+#   (INbreast kitleleri tam çözünürlükte medyan ~320 px, %10'u > 650 px).
+#   Bu model ROI kırpımını max_side'a küçültüp yalnızca `classes` sınıflarını öğrenir;
+#   çıkarımda bu sınıflar buradan, diğerleri karo modelinden gelir.
+# -----------------------------------------------------------------------------
+whole:
+  enabled: true             # false -> tüm sınıflar karo modelinden
+  classes: [mass]
+  combine: false            # true -> bu sınıflarda iki modelin tahminleri NMS ile birleştirilir
+  max_side: 1024            # 1024'te kitleler ~35-325 px (medyan ~107)
+  model: yolo26l.pt
+  arch: null                # P2 başlığı gereksiz: kitleler bu ölçekte küçük değil
+  train:
+    epochs: 100             # 1 epoch ~ 1100 görüntü (8 görünüm): karo modeline göre çok kısa
+    imgsz: 1024
+    batch: 4
+    optimizer: AdamW
+    warmup_epochs: 3
+    close_mosaic: 10
+    patience: 25
+    cos_lr: true
+    lr0: 0.0002
+    lrf: 0.01
+    hsv_h: 0.0
+    hsv_s: 0.0
+    hsv_v: 0.3
+    degrees: 10.0
+    scale: 0.3
+    fliplr: 0.5
+    flipud: 0.5
 
 # -----------------------------------------------------------------------------
 # 2.4 Yapay Arı Kolonisi (ABC) ile hiper parametre optimizasyonu (Tablo 3)
@@ -151,6 +185,11 @@ abc:
 # -----------------------------------------------------------------------------
 # Uçtan uca çıkarım
 # -----------------------------------------------------------------------------
+eval:                       # görüntü düzeyinde FROC (python main.py froc)
+  iou: 0.3                  # isabet: IoU >= bu değer VEYA gerçek kutunun merkezi tahmin kutusunun içinde
+  min_conf: 0.01            # FROC eğrisi için toplanan en düşük skor
+  fp_rates: [0.125, 0.25, 0.5, 1, 2, 4, 8]   # duyarlılığın raporlandığı görüntü başına yanlış pozitif sayıları
+
 inference:
   conf: 0.25
   iou: 0.5

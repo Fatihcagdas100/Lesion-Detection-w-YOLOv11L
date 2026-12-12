@@ -1,4 +1,4 @@
-"""End-to-end inference: ROI -> density classification -> tiled detection (pooled or per density)."""
+"""End-to-end inference: ROI -> density classification -> tiled detection (+ optional whole-breast mass detector)."""
 
 from __future__ import annotations
 
@@ -6,16 +6,15 @@ from pathlib import Path
 
 import cv2
 import numpy as np
-import torch
-import torchvision
 
 from .config import resolve_device, torch_device
 from .density import density_weights, prepare_density_image
 from .detection import det_weights, group_for_density, group_label
+from .evaluation import combined_predict
 from .io_utils import imread_gray, imwrite, save_json, to_bgr
 from .preprocess import clahe_from_cfg
 from .roi import find_roi, load_roi_model
-from .tiling import make_tiles
+from .whole import whole_class_ids, whole_enabled, whole_weights
 
 COLORS = {0: (0, 0, 255), 1: (0, 220, 255)}  # BGR: mass red, calcification yellow
 
@@ -36,13 +35,29 @@ class MammoPipeline:
         self.density_model = YOLO(str(dw))
         self.stage = stage or cfg["inference"].get("stage", "auto")
         self._detectors: dict[str, object] = {}
+        self.whole_model, self.whole_stage = self._whole_detector()
+
+    def _stage_order(self) -> list[str]:
+        return ["abc", "base"] if self.stage == "auto" else [self.stage]
+
+    def _whole_detector(self):
+        from ultralytics import YOLO
+
+        if not whole_enabled(self.cfg):
+            return None, None
+        for stage in self._stage_order():
+            w = whole_weights(self.cfg, stage)
+            if w.exists():
+                return YOLO(str(w)), stage
+        print("[warn] whole-breast detector not found - masses come from the tile detector")
+        return None, None
 
     def _detector(self, density: str):
         from ultralytics import YOLO
 
         letter = group_for_density(self.cfg, density)
         if letter not in self._detectors:
-            order = ["abc", "base"] if self.stage == "auto" else [self.stage]
+            order = self._stage_order()
             for stage in order:
                 w = det_weights(self.cfg, letter, stage)
                 if w.exists():
@@ -60,30 +75,9 @@ class MammoPipeline:
         names = self.density_model.names
         return names[int(probs.argmax())], {names[i]: float(p) for i, p in enumerate(probs)}
 
-    def detect_tiled(self, model, img: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-        tcfg, icfg = self.cfg["detection"]["tile"], self.cfg["inference"]
-        h, w = img.shape[:2]
-        tiles = make_tiles(w, h, tcfg["size"], tcfg["overlap"])
-        boxes, scores, classes = [], [], []
-        for i in range(0, len(tiles), 8):
-            chunk = tiles[i : i + 8]
-            crops = [to_bgr(img[y1:y2, x1:x2]) for x1, y1, x2, y2 in chunk]
-            results = model.predict(crops, imgsz=self.cfg["detection"]["train"]["imgsz"], conf=icfg["conf"],
-                                    iou=icfg["iou"], device=self.device, verbose=False)
-            for (x1, y1, _, _), r in zip(chunk, results):
-                if len(r.boxes) == 0:
-                    continue
-                b = r.boxes.xyxy.cpu().numpy() + np.array([x1, y1, x1, y1], np.float32)
-                boxes.append(b)
-                scores.append(r.boxes.conf.cpu().numpy())
-                classes.append(r.boxes.cls.cpu().numpy().astype(int))
-        if not boxes:
-            return np.zeros((0, 4), np.float32), np.zeros(0, np.float32), np.zeros(0, int)
-        b = torch.from_numpy(np.concatenate(boxes)).float()
-        s = torch.from_numpy(np.concatenate(scores)).float()
-        c = torch.from_numpy(np.concatenate(classes))
-        keep = torchvision.ops.batched_nms(b, s, c, icfg["iou"]).numpy()  # merge overlapping tiles
-        return b.numpy()[keep], s.numpy()[keep], c.numpy()[keep]
+    def detect(self, model, img: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        ids = whole_class_ids(self.cfg, list(model.names.values())) if self.whole_model is not None else []
+        return combined_predict(img, self.cfg, model, self.whole_model, ids)
 
     def __call__(self, image: str | Path | np.ndarray) -> dict:
         img = imread_gray(image) if not isinstance(image, np.ndarray) else image
@@ -91,7 +85,7 @@ class MammoPipeline:
         crop = img[y1:y2, x1:x2]
         letter, probs = self.classify_density(crop)
         model, stage = self._detector(letter)
-        boxes, scores, classes = self.detect_tiled(model, clahe_from_cfg(crop, self.cfg, "detection"))
+        boxes, scores, classes = self.detect(model, clahe_from_cfg(crop, self.cfg, "detection"))
         boxes = boxes + np.array([x1, y1, x1, y1], np.float32)
         return {
             "roi": [int(x1), int(y1), int(x2), int(y2)],
@@ -99,6 +93,7 @@ class MammoPipeline:
             "density": letter,
             "density_probs": probs,
             "detector_stage": stage,
+            "whole_detector_stage": self.whole_stage,
             "detections": [
                 {"class": model.names[int(c)], "class_id": int(c), "score": float(s),
                  "box": [round(float(v), 1) for v in b]}
