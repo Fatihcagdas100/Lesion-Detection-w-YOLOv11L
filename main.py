@@ -16,8 +16,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parent / "src"))
 from mammo.config import DENSITY_LETTERS, load_config  # noqa: E402
 
 
-def _densities(args, cfg):
-    return [d.upper() for d in (args.density or cfg["detection"]["densities"])]
+def _groups(args, cfg):
+    """Detection groups: ``--density`` letters if given, otherwise ``all`` (pooled) or every density."""
+    from mammo.detection import detection_groups
+
+    return [d.upper() for d in args.density] if args.density else detection_groups(cfg)
 
 
 def main(argv=None):
@@ -26,9 +29,9 @@ def main(argv=None):
     common.add_argument("--set", action="append", default=[], metavar="KEY=VALUE",
                         help="override a config value, e.g. --set detection.train.batch=4")
 
-    parser = argparse.ArgumentParser(description="Lesion detection on mammograms (INbreast, YOLO11L + ABC)")
+    parser = argparse.ArgumentParser(description="Lesion detection on mammograms (INbreast)")
     sub = parser.add_subparsers(dest="cmd", required=True)
-    dens = dict(nargs="+", choices=DENSITY_LETTERS, type=str.upper, help="subset of densities (default: all)")
+    dens = dict(nargs="+", choices=DENSITY_LETTERS, type=str.upper, help="per-density models for these densities (default: detection.pooled -> one model for all)")
 
     sub.add_parser("prepare", parents=[common], help="1. INbreast DICOM/XML/CSV -> PNG + metadata.json")
     sub.add_parser("split", parents=[common], help="2. patient-level stratified train/val/test split")
@@ -42,16 +45,16 @@ def main(argv=None):
     sub.add_parser("density-train", parents=[common], help="7. train YOLO11L-cls density classifier")
     p = sub.add_parser("density-eval", parents=[common], help="8. evaluate the density classifier")
     p.add_argument("--split", default="test", choices=["val", "test"])
-    p = sub.add_parser("det-build", parents=[common], help="9. build tiled detection datasets per density")
+    p = sub.add_parser("det-build", parents=[common], help="9. build tiled detection datasets")
     p.add_argument("--density", **dens)
-    p = sub.add_parser("det-train", parents=[common], help="10. train density specific YOLO11L detectors")
+    p = sub.add_parser("det-train", parents=[common], help="10. train the YOLO detector(s)")
     p.add_argument("--density", **dens)
     p.add_argument("--stage", choices=["base", "abc"], default="base",
                    help="base = Table 2 params, abc = params found by the ABC search")
     p = sub.add_parser("abc", parents=[common], help="11. ABC hyper-parameter search (then det-train --stage abc)")
     p.add_argument("--density", **dens)
     p.add_argument("--no-final-train", action="store_true", help="only search, do not train the final model")
-    p = sub.add_parser("evaluate", parents=[common], help="12. test-set metrics tables (Tables 5-8)")
+    p = sub.add_parser("evaluate", parents=[common], help="12. test-set detection metrics")
     p.add_argument("--density", **dens)
     p.add_argument("--stages", nargs="+", default=["base", "abc"], choices=["base", "abc"])
     p.add_argument("--split", default="test", choices=["val", "test"])
@@ -92,21 +95,21 @@ def main(argv=None):
         evaluate_density(cfg, args.split)
     elif args.cmd == "det-build":
         from mammo.detection import build_detection_datasets
-        build_detection_datasets(cfg, _densities(args, cfg))
+        build_detection_datasets(cfg, _groups(args, cfg))
     elif args.cmd == "det-train":
         from mammo.detection import train_detector
-        for letter in _densities(args, cfg):
+        for letter in _groups(args, cfg):
             train_detector(cfg, letter, args.stage)
     elif args.cmd == "abc":
         from mammo.detection import train_detector
         from mammo.hpo import optimize_density
-        for letter in _densities(args, cfg):
+        for letter in _groups(args, cfg):
             result = optimize_density(cfg, letter)
             if not args.no_final_train and result["best_params"]:
                 train_detector(cfg, letter, "abc", result["best_params"])
     elif args.cmd == "evaluate":
         from mammo.detection import evaluate_detectors
-        evaluate_detectors(cfg, _densities(args, cfg), args.stages, args.split)
+        evaluate_detectors(cfg, _groups(args, cfg), args.stages, args.split)
     elif args.cmd == "predict":
         from mammo.pipeline import predict
         predict(cfg, args.source, args.out, args.stage)

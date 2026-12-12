@@ -1,4 +1,9 @@
-"""Section 2.3 - density specific mass / calcification detectors (YOLO11L on tiles)."""
+"""Mass / calcification detectors on tiles: one pooled model (default) or one per density.
+
+A detection *group* is either ``"all"`` (every density, ``detection.pooled: true``) or a density
+letter ``A``-``D``. Splitting the already small dataset by density leaves too few images per model,
+so pooling is the default.
+"""
 
 from __future__ import annotations
 
@@ -21,9 +26,44 @@ from .tiling import boxes_in_tile, make_tiles, to_yolo_lines
 STAGES = ("base", "abc")
 
 
-# ----------------------------------------------------------------------------- paths
+POOLED = "all"
+
+
+# ----------------------------------------------------------------------------- groups / paths
+def detection_groups(cfg) -> list[str]:
+    """``["all"]`` when pooled, otherwise the configured density letters."""
+    dcfg = cfg["detection"]
+    return [POOLED] if dcfg.get("pooled", True) else [d.upper() for d in dcfg["densities"]]
+
+
+def group_for_density(cfg, letter: str | None) -> str:
+    return POOLED if cfg["detection"].get("pooled", True) else letter
+
+
+def group_name(group: str) -> str:
+    return POOLED if group == POOLED else f"density_{group}"
+
+
+def group_label(group: str) -> str:
+    return "all densities" if group == POOLED else f"density {group}"
+
+
+def build_yolo(cfg: dict):
+    """YOLO detector from ``detection.model`` weights, optionally on a different ``detection.arch``.
+
+    ``arch`` (e.g. ``yolo26l-p2.yaml``, an extra stride-4 head for tiny calcifications) is built from
+    scratch and every matching pretrained layer is transferred from ``model``.
+    """
+    from ultralytics import YOLO
+
+    dcfg = cfg["detection"]
+    if dcfg.get("arch"):
+        return YOLO(dcfg["arch"]).load(dcfg["model"])
+    return YOLO(dcfg["model"])
+
+
 def det_dataset_dir(cfg, letter: str) -> Path:
-    return Path(cfg["paths"]["datasets"]) / "detection" / f"density_{letter}"
+    return Path(cfg["paths"]["datasets"]) / "detection" / group_name(letter)
 
 
 def det_data_yaml(cfg, letter: str) -> Path:
@@ -31,21 +71,21 @@ def det_data_yaml(cfg, letter: str) -> Path:
 
 
 def det_weights(cfg, letter: str, stage: str) -> Path:
-    return Path(cfg["paths"]["models"]) / "detection" / stage / f"density_{letter}.pt"
+    return Path(cfg["paths"]["models"]) / "detection" / stage / f"{group_name(letter)}.pt"
 
 
 def abc_params_path(cfg, letter: str) -> Path:
-    return Path(cfg["paths"]["models"]) / "abc" / f"density_{letter}_best_params.json"
+    return Path(cfg["paths"]["models"]) / "abc" / f"{group_name(letter)}_best_params.json"
 
 
 # ----------------------------------------------------------------------------- dataset
-def build_detection_datasets(cfg: dict, densities=None) -> dict:
+def build_detection_datasets(cfg: dict, groups=None) -> dict:
     """ROI crop -> CLAHE -> flips + 90 degree rotations -> overlapping tiles -> YOLO labels.
 
     Negative (lesion-free) tiles are sub-sampled per split to ``negative_ratio`` x positives
     to avoid the class imbalance described in the report.
     """
-    densities = densities or cfg["detection"]["densities"]
+    groups = groups or detection_groups(cfg)
     roi_dir = Path(cfg["paths"]["processed"]) / "roi"
     meta = load_json(roi_dir / "metadata.json")
     classes = meta["classes"]
@@ -55,9 +95,10 @@ def build_detection_datasets(cfg: dict, densities=None) -> dict:
     rng = random.Random(cfg.get("seed", 42))
     summary = {}
 
-    for letter in densities:
+    for letter in groups:
         # images whose annotations are unknown would become false "lesion-free" samples
-        recs = [r for r in meta["images"] if r["density"] == letter and r.get("annotated", True)]
+        recs = [r for r in meta["images"] if r.get("annotated", True)
+                and (letter == POOLED or r["density"] == letter)]
         out = det_dataset_dir(cfg, letter)
         if out.exists():
             shutil.rmtree(out)
@@ -87,7 +128,7 @@ def build_detection_datasets(cfg: dict, densities=None) -> dict:
         for split, items in plan.items():
             for rec, view, tile, tb, tc in items:
                 by_image[rec["id"]].append((split, rec, view, tile, tb, tc))
-        for fid, items in tqdm(by_image.items(), desc=f"detection dataset {letter}"):
+        for fid, items in tqdm(by_image.items(), desc=f"detection dataset {group_label(letter)}"):
             base = clahe_from_cfg(imread_gray(roi_dir / items[0][1]["image"]), cfg, "detection")
             views = {}
             for split, rec, view, (x1, y1, x2, y2), tb, tc in items:
@@ -116,7 +157,8 @@ def build_detection_datasets(cfg: dict, densities=None) -> dict:
         with open(det_data_yaml(cfg, letter), "w", encoding="utf-8") as f:
             yaml.safe_dump(data, f, sort_keys=False, allow_unicode=True)
         summary[letter] = {s: dict(stats[s]) for s in SPLITS}
-        print(f"density {letter}: " + ", ".join(f"{s} {stats[s]['tiles']}" for s in SPLITS))
+        print(f"{group_label(letter)}: {len(recs)} images, "
+              + ", ".join(f"{s} {stats[s]['tiles']} tiles" for s in SPLITS))
 
     save_json(Path(cfg["paths"]["datasets"]) / "detection" / "summary.json", summary)
     return summary
@@ -133,18 +175,16 @@ def train_args(cfg: dict, params: dict | None = None, overrides: dict | None = N
 
 
 def train_detector(cfg: dict, letter: str, stage: str = "base", params: dict | None = None) -> Path:
-    from ultralytics import YOLO
-
     if stage == "abc" and params is None:
         p = abc_params_path(cfg, letter)
         if not p.exists():
             raise FileNotFoundError(f"{p} not found - run `python main.py abc --density {letter}` first")
         params = load_json(p)["best_params"]
-    model = YOLO(cfg["detection"]["model"])
+    model = build_yolo(cfg)
     model.train(
         data=str(det_data_yaml(cfg, letter)),
         project=str(Path(cfg["paths"]["runs"]) / "detection"),
-        name=f"density_{letter}_{stage}",
+        name=f"{group_name(letter)}_{stage}",
         exist_ok=True,
         **train_args(cfg, params),
     )
@@ -152,7 +192,7 @@ def train_detector(cfg: dict, letter: str, stage: str = "base", params: dict | N
     dst = det_weights(cfg, letter, stage)
     dst.parent.mkdir(parents=True, exist_ok=True)
     shutil.copy2(best, dst)
-    print(f"density {letter} ({stage}) -> {dst}")
+    print(f"{group_label(letter)} ({stage}) -> {dst}")
     return dst
 
 
@@ -169,14 +209,14 @@ def metrics_rows(metrics, names: dict) -> list[dict]:
     return rows
 
 
-def evaluate_detectors(cfg: dict, densities=None, stages=STAGES, split: str = "test") -> list[dict]:
+def evaluate_detectors(cfg: dict, groups=None, stages=STAGES, split: str = "test") -> list[dict]:
     from ultralytics import YOLO
 
-    densities = densities or cfg["detection"]["densities"]
+    groups = groups or detection_groups(cfg)
     tcfg = cfg["detection"]["train"]
     all_rows, md = [], [f"# Detection results ({split} split, tile level)", ""]
-    for letter in densities:
-        md += [f"## Density {letter}", ""]
+    for letter in groups:
+        md += [f"## {group_label(letter).capitalize()}", ""]
         for stage in stages:
             w = det_weights(cfg, letter, stage)
             if not w.exists():
@@ -185,11 +225,11 @@ def evaluate_detectors(cfg: dict, densities=None, stages=STAGES, split: str = "t
             model = YOLO(str(w))
             m = model.val(data=str(det_data_yaml(cfg, letter)), split=split, imgsz=tcfg["imgsz"],
                           batch=max(1, int(tcfg["batch"])), device=resolve_device(cfg), plots=False,
-                          project=str(Path(cfg["paths"]["runs"]) / "eval"), name=f"density_{letter}_{stage}",
+                          project=str(Path(cfg["paths"]["runs"]) / "eval"), name=f"{group_name(letter)}_{stage}",
                           exist_ok=True, verbose=False)
             rows = metrics_rows(m, model.names)
             for r in rows:
-                r.update(density=letter, stage=stage)
+                r.update(group=letter, stage=stage)
             all_rows += rows
             md += [f"**{'ABC optimizasyonundan sonra' if stage == 'abc' else 'Temel model'}**", "",
                    markdown_table(["", "Precision", "Recall", "F1", "mAP@50", "mAP@50-95"],

@@ -1,4 +1,4 @@
-"""End-to-end inference: ROI -> density classification -> density specific tiled detection."""
+"""End-to-end inference: ROI -> density classification -> tiled detection (pooled or per density)."""
 
 from __future__ import annotations
 
@@ -11,7 +11,7 @@ import torchvision
 
 from .config import resolve_device, torch_device
 from .density import density_weights, prepare_density_image
-from .detection import det_weights
+from .detection import det_weights, group_for_density, group_label
 from .io_utils import imread_gray, imwrite, save_json, to_bgr
 from .preprocess import clahe_from_cfg
 from .roi import find_roi, load_roi_model
@@ -28,7 +28,7 @@ class MammoPipeline:
         self.device = resolve_device(cfg)
         self.tdevice = torch_device(cfg)
         self.roi_model, self.roi_max_side = load_roi_model(cfg, self.tdevice)
-        if self.roi_model is None:
+        if self.roi_model is None and cfg["roi"].get("method", "model") != "otsu":
             print("[warn] ROI model not found - using Otsu breast boxes")
         dw = density_weights(cfg)
         if not dw.exists():
@@ -37,9 +37,10 @@ class MammoPipeline:
         self.stage = stage or cfg["inference"].get("stage", "auto")
         self._detectors: dict[str, object] = {}
 
-    def _detector(self, letter: str):
+    def _detector(self, density: str):
         from ultralytics import YOLO
 
+        letter = group_for_density(self.cfg, density)
         if letter not in self._detectors:
             order = ["abc", "base"] if self.stage == "auto" else [self.stage]
             for stage in order:
@@ -48,7 +49,7 @@ class MammoPipeline:
                     self._detectors[letter] = (YOLO(str(w)), stage)
                     break
             else:
-                raise FileNotFoundError(f"no detector weights for density {letter} ({order})")
+                raise FileNotFoundError(f"no detector weights for {group_label(letter)} ({order})")
         return self._detectors[letter]
 
     def classify_density(self, crop: np.ndarray) -> tuple[str, dict]:

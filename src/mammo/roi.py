@@ -259,6 +259,9 @@ def evaluate_roi_model(model, items, rcfg, device) -> dict:
 
 
 def load_roi_model(cfg: dict, device=None):
+    """Faster R-CNN breast detector, or ``(None, None)`` for Otsu (``roi.method: otsu`` or no weights)."""
+    if cfg["roi"].get("method", "model") == "otsu":
+        return None, None
     path = _weights_path(cfg)
     if not path.exists():
         return None, None
@@ -288,7 +291,7 @@ def crop_all(cfg: dict) -> Path:
     out_dir = Path(cfg["paths"]["processed"]) / "roi"
     device = torch_device(cfg)
     model, max_side = load_roi_model(cfg, device)
-    if model is None:
+    if model is None and cfg["roi"].get("method", "model") != "otsu":
         print(f"[warn] {_weights_path(cfg)} not found - falling back to Otsu breast boxes")
 
     records, lost, expanded, sources = [], 0, 0, {"model": 0, "otsu": 0}

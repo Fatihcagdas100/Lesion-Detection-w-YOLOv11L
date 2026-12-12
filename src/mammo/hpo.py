@@ -1,4 +1,4 @@
-"""Section 2.4 - ABC hyper-parameter optimisation of the density specific YOLO11L detectors.
+"""Section 2.4 - ABC hyper-parameter optimisation of the YOLO detectors (pooled or per density).
 
 Fitness = F1 on the validation tiles, F1 = 2PR / (P + R) with the mean precision / recall that
 ultralytics reports for the best checkpoint of a (shortened) training run.
@@ -11,7 +11,7 @@ import shutil
 from pathlib import Path
 
 from .abc_optimizer import ABCOptimizer, space_from_cfg
-from .detection import abc_params_path, det_data_yaml, train_args
+from .detection import abc_params_path, build_yolo, det_data_yaml, group_label, group_name, train_args
 from .io_utils import save_json
 from .metrics import f1
 
@@ -24,13 +24,11 @@ def _fitness_from_metrics(metrics) -> float:
 
 
 def optimize_density(cfg: dict, letter: str) -> dict:
-    from ultralytics import YOLO
-
     acfg = cfg["abc"]
     data = det_data_yaml(cfg, letter)
     if not data.exists():
         raise FileNotFoundError(f"{data} not found - run `python main.py det-build` first")
-    run_dir = Path(cfg["paths"]["runs"]) / "abc" / f"density_{letter}"
+    run_dir = Path(cfg["paths"]["runs"]) / "abc" / group_name(letter)
 
     def objective(params: dict, eval_id: int) -> float:
         import torch
@@ -38,7 +36,7 @@ def optimize_density(cfg: dict, letter: str) -> dict:
         name = f"eval_{eval_id:04d}"
         args = train_args(cfg, params, acfg.get("eval_train"))
         try:
-            model = YOLO(cfg["detection"]["model"])
+            model = build_yolo(cfg)
             metrics = model.train(data=str(data), project=str(run_dir), name=name, exist_ok=True,
                                   plots=False, verbose=False, **args)
             fitness = _fitness_from_metrics(metrics)
@@ -65,8 +63,8 @@ def optimize_density(cfg: dict, letter: str) -> dict:
         cache_path=run_dir / "abc_evaluations.json",
     )
     result = opt.run()
-    result["density"] = letter
+    result["group"] = letter
     save_json(abc_params_path(cfg, letter), result)
-    print(f"[ABC] density {letter}: best val F1 {result['best_fitness']:.4f}")
+    print(f"[ABC] {group_label(letter)}: best val F1 {result['best_fitness']:.4f}")
     print(f"[ABC] best params -> {abc_params_path(cfg, letter)}")
     return result
