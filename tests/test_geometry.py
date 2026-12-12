@@ -6,7 +6,15 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from mammo.preprocess import clip_and_filter, rotate_boxes, rotate_image  # noqa: E402
+from mammo.preprocess import (  # noqa: E402
+    augment_views,
+    clip_and_filter,
+    rotate_boxes,
+    rotate_image,
+    view_boxes,
+    view_image,
+    view_suffix,
+)
 from mammo.tiling import make_tiles, tile_starts, to_yolo_lines  # noqa: E402
 
 
@@ -25,6 +33,28 @@ def test_rotate_boxes_matches_rotated_pixels(angle):
     expected = _mask_box(rotate_image(mask, angle))
     got = rotate_boxes(box, w, h, angle)[0]
     np.testing.assert_allclose(got, expected)
+
+
+@pytest.mark.parametrize("hflip", [False, True])
+@pytest.mark.parametrize("angle", [0, 90, 180, 270])
+def test_view_boxes_match_viewed_pixels(hflip, angle):
+    h, w = 37, 61
+    box = np.array([[5, 7, 20, 30]], np.float32)
+    mask = np.zeros((h, w), np.uint8)
+    x1, y1, x2, y2 = box[0].astype(int)
+    mask[y1:y2, x1:x2] = 255
+    expected = _mask_box(view_image(mask, hflip, angle))
+    got = view_boxes(box, w, h, hflip, angle)[0]
+    np.testing.assert_allclose(got, expected)
+
+
+def test_augment_views_per_split():
+    aug = {"rotations": [0, 90, 180, 270], "hflip": True, "splits": ["train"]}
+    views = augment_views(aug, "train")
+    assert len(views) == 8 and len(set(views)) == 8
+    assert augment_views(aug, "test") == [(False, 0)]
+    assert len(augment_views({**aug, "hflip": False}, "train")) == 4
+    assert len({view_suffix(*v) for v in views}) == 8
 
 
 def test_tiles_cover_image_with_overlap():

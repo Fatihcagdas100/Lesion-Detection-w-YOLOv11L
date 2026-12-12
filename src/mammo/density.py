@@ -12,7 +12,7 @@ from tqdm import tqdm
 from .config import DENSITY_LETTERS, resolve_device
 from .io_utils import imread_gray, imwrite, load_json, save_json
 from .metrics import classification_report, markdown_table
-from .preprocess import clahe_from_cfg, pad_to_square, resize_max_side, rotate_image
+from .preprocess import augment_views, clahe_from_cfg, pad_to_square, resize_max_side, view_image, view_suffix
 from .splits import SPLITS, load_splits
 
 
@@ -49,9 +49,9 @@ def build_density_dataset(cfg: dict) -> Path:
             continue
         split = splits[rec["id"]]
         img = prepare_density_image(imread_gray(roi_dir / rec["image"]), cfg)
-        angles = aug["rotations"] if split in aug["splits"] else [0]
-        for a in angles:
-            imwrite(out / split / rec["density"] / f"{rec['id']}_r{a}.png", rotate_image(img, a))
+        for flip, a in augment_views(aug, split):
+            name = f"{rec['id']}_{view_suffix(flip, a)}.png"
+            imwrite(out / split / rec["density"] / name, view_image(img, flip, a))
             counts[rec["density"]][split] += 1
 
     # ultralytics expects every class folder to exist in every split

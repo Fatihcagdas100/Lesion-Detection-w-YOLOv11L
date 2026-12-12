@@ -10,7 +10,7 @@ DICOM ─► ROI çıkarımı ─► CLAHE ─► Yoğunluk sınıflandırma ─
 ```
 
 1. **ROI çıkarımı:** Faster R-CNN, siyah arka planı ve gereksiz alanları atıp yalnızca memeyi kırpar.
-2. **Ön işleme:** Kontrast için CLAHE, veri çoğaltımı için 90°'lik rotasyonlar, küçük kalsifikasyonlar kaybolmasın diye %20 örtüşmeli 1024×1024 **tiling**.
+2. **Ön işleme:** Kontrast için CLAHE, veri çoğaltımı için yatay çevirme + 90°'lik rotasyonlar, küçük kalsifikasyonlar kaybolmasın diye %20 örtüşmeli 1024×1024 **tiling**.
 3. **Yoğunluk sınıflandırma:** YOLO11L-cls ile ACR A/B/C/D.
 4. **Tespit:** Her yoğunluk için ayrı bir YOLO11L dedektörü (yoğun memelerdeki “maskeleme etkisi”ne karşı).
 5. **Hiper parametre optimizasyonu:** Yapay Arı Kolonisi (ABC) algoritması, doğrulama F1 skorunu en büyükleyecek şekilde 7 boyutlu uzayda arama yapar.
@@ -57,10 +57,10 @@ Tüm adımlar `main.py` üzerinden, sırasıyla çalıştırılır. Her komut `-
 | 3 | `python main.py roi-label` | 100 görüntüde memeyi elle kutulama (OpenCV aracı) | 2.1.2 |
 | 4 | `python main.py roi-train` | Faster R-CNN ROI modelini eğitme | 2.1.2 |
 | 5 | `python main.py roi-crop` | Tüm görüntüleri meme bölgesine kırpma | 2.1.2 |
-| 6 | `python main.py density-build` | CLAHE + rotasyonlarla yoğunluk veri seti | 2.2 |
+| 6 | `python main.py density-build` | CLAHE + çevirme/rotasyonlarla yoğunluk veri seti | 2.2 |
 | 7 | `python main.py density-train` | YOLO11L-cls eğitimi (Tablo 1) | 2.2 |
 | 8 | `python main.py density-eval` | Test seti: doğruluk, makro F1, karışıklık matrisi | 3.1 |
-| 9 | `python main.py det-build` | Yoğunluk başına CLAHE + rotasyon + tiling veri setleri | 2.1.3, 2.3 |
+| 9 | `python main.py det-build` | Yoğunluk başına CLAHE + çevirme/rotasyon + tiling veri setleri | 2.1.3, 2.3 |
 | 10 | `python main.py det-train` | Yoğunluğa özel YOLO11L eğitimi (Tablo 2) | 2.3 |
 | 11 | `python main.py abc` | ABC hiper parametre araması + en iyi parametrelerle nihai eğitim | 2.4 |
 | 12 | `python main.py evaluate` | ABC öncesi/sonrası test metrikleri (Tablo 5–8 formatında) | 3.1 |
@@ -112,6 +112,8 @@ Komşu çözüm, Karaboga & Basturk (2007)'deki gibi $v_{ij} = x_{ij} + \phi_{ij
 ## Uygulama notları
 
 - **Hasta bazlı bölme:** Bölme, rotasyon ve tiling'den **önce** ve hasta düzeyinde yapılır. Böylece aynı görüntünün döndürülmüş kopyaları, karoları veya aynı hastanın diğer görüntüsü farklı bölümlere düşmez (veri sızıntısı olmaz). Bölme tüm aşamalarda ortaktır.
+- **Veri çoğaltımı:** Diske yazılan çoğaltma (yatay çevirme × 4 rotasyon = 8 görünüm) varsayılan olarak yalnızca train bölümüne uygulanır (`augment.splits`). Val/test orijinal görüntülerle ölçülür; rapordaki veri hacmini birebir üretmek için `augment.splits: [train, val, test]` verin. Eğitim sırasındaki ultralytics çoğaltması mamografiye göre ayarlıdır (`detection.train` altında `hsv_*`, `degrees`, `scale`, `flip*`): gri görüntüde anlamsız renk çoğaltması kapalı, `scale` küçük kalsifikasyonlar kaybolmasın diye 0.25'e düşürüldü.
+- **Eksik anotasyonlar:** `AllXML` eksikse kök dizine `annotated_ids.txt` (tam sürümde XML'i olan dosya id'leri) koyun. XML'i eksik görüntüler tespit veri setine "lezyonsuz" diye girmez, yoğunluk sınıflandırmasında kullanılmaya devam eder.
 - **`dropout`:** Ultralytics'te `dropout` yalnızca sınıflandırma başlığında kullanılır, tespit modellerinde etkisi yoktur. Rapordaki arama uzayına sadık kalmak için listede tutuldu; çıkarmak için `abc.search_space` altından silebilirsiniz.
 - **`box` / `cls` aralıkları:** Rapordaki aralıklar (box 0.02–0.5, cls 0.2–4.0) YOLOv5 ölçeğindedir. YOLO11'in varsayılanları `box=7.5`, `cls=0.5`'tir; `box` < 0.5 kutu kaybını DFL ve sınıf kaybına göre çok zayıflatır. Aralıklar `abc.search_space` altından değiştirilebilir.
 - **Yoğunluk görüntülerinde kare dolgu:** Ultralytics sınıflandırma ön işlemesi merkezden kare kırptığı için uzun mamografiler kesilir. Bu nedenle görüntüler kareye tamamlanır (`density.pad_to_square`).

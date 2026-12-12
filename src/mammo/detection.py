@@ -14,7 +14,7 @@ from tqdm import tqdm
 from .config import resolve_device
 from .io_utils import imread_gray, imwrite, load_json, save_json
 from .metrics import f1, markdown_table
-from .preprocess import clahe_from_cfg, rotate_boxes, rotate_image
+from .preprocess import augment_views, clahe_from_cfg, view_boxes, view_image, view_suffix
 from .splits import SPLITS, load_splits
 from .tiling import boxes_in_tile, make_tiles, to_yolo_lines
 
@@ -40,7 +40,7 @@ def abc_params_path(cfg, letter: str) -> Path:
 
 # ----------------------------------------------------------------------------- dataset
 def build_detection_datasets(cfg: dict, densities=None) -> dict:
-    """ROI crop -> CLAHE -> 90 degree rotations -> overlapping tiles -> YOLO labels.
+    """ROI crop -> CLAHE -> flips + 90 degree rotations -> overlapping tiles -> YOLO labels.
 
     Negative (lesion-free) tiles are sub-sampled per split to ``negative_ratio`` x positives
     to avoid the class imbalance described in the report.
@@ -63,18 +63,19 @@ def build_detection_datasets(cfg: dict, densities=None) -> dict:
             shutil.rmtree(out)
 
         # pass 1: geometry only - decide which tiles to write
-        plan = defaultdict(list)  # split -> [(rec, angle, tile, boxes, classes)]
+        plan = defaultdict(list)  # split -> [(rec, (hflip, angle), tile, boxes, classes)]
         negatives = defaultdict(list)
         for rec in recs:
             split = splits[rec["id"]]
             boxes = np.array([l["box"] for l in rec["lesions"]], np.float32).reshape(-1, 4)
             cls = np.array([l["cls"] for l in rec["lesions"]], np.int64)
-            for a in aug["rotations"] if split in aug["splits"] else [0]:
-                rb = rotate_boxes(boxes, rec["width"], rec["height"], a)
+            for view in augment_views(aug, split):
+                flip, a = view
+                rb = view_boxes(boxes, rec["width"], rec["height"], flip, a)
                 w, h = (rec["height"], rec["width"]) if a in (90, 270) else (rec["width"], rec["height"])
                 for tile in make_tiles(w, h, tcfg["size"], tcfg["overlap"]):
                     tb, tc = boxes_in_tile(rb, cls, tile, tcfg["min_visibility"])
-                    item = (rec, a, tile, tb, tc)
+                    item = (rec, view, tile, tb, tc)
                     (plan[split] if len(tb) else negatives[split]).append(item)
         for split in SPLITS:
             n_neg = min(len(negatives[split]), int(round(tcfg["negative_ratio"] * len(plan[split]))))
@@ -84,16 +85,16 @@ def build_detection_datasets(cfg: dict, densities=None) -> dict:
         stats = {s: Counter() for s in SPLITS}
         by_image = defaultdict(list)
         for split, items in plan.items():
-            for rec, a, tile, tb, tc in items:
-                by_image[rec["id"]].append((split, rec, a, tile, tb, tc))
+            for rec, view, tile, tb, tc in items:
+                by_image[rec["id"]].append((split, rec, view, tile, tb, tc))
         for fid, items in tqdm(by_image.items(), desc=f"detection dataset {letter}"):
             base = clahe_from_cfg(imread_gray(roi_dir / items[0][1]["image"]), cfg, "detection")
-            rotated = {}
-            for split, rec, a, (x1, y1, x2, y2), tb, tc in items:
-                if a not in rotated:
-                    rotated[a] = rotate_image(base, a)
-                name = f"{fid}_r{a}_x{x1}_y{y1}"
-                imwrite(out / "images" / split / f"{name}.png", rotated[a][y1:y2, x1:x2])
+            views = {}
+            for split, rec, view, (x1, y1, x2, y2), tb, tc in items:
+                if view not in views:
+                    views[view] = view_image(base, *view)
+                name = f"{fid}_{view_suffix(*view)}_x{x1}_y{y1}"
+                imwrite(out / "images" / split / f"{name}.png", views[view][y1:y2, x1:x2])
                 label = out / "labels" / split / f"{name}.txt"
                 label.parent.mkdir(parents=True, exist_ok=True)
                 label.write_text("\n".join(to_yolo_lines(tb, tc, x2 - x1, y2 - y1)), encoding="utf-8")

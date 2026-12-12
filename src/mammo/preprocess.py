@@ -1,4 +1,4 @@
-"""Image pre-processing and box geometry (CLAHE, rotations, crops, resizing)."""
+"""Image pre-processing and box geometry (CLAHE, rotations, flips, crops, resizing)."""
 
 from __future__ import annotations
 
@@ -56,6 +56,42 @@ def rotate_boxes(boxes: np.ndarray, width: int, height: int, angle: int) -> np.n
     else:
         raise ValueError(f"Only multiples of 90 degrees are supported, got {angle}")
     return out.astype(np.float32)
+
+
+# ----------------------------------------------------------------------------- flips / views
+def flip_boxes(boxes: np.ndarray, width: int) -> np.ndarray:
+    """Mirror xyxy boxes horizontally in an image of the given width."""
+    boxes = np.asarray(boxes, dtype=np.float32).reshape(-1, 4)
+    W = float(width)
+    return np.stack([W - boxes[:, 2], boxes[:, 1], W - boxes[:, 0], boxes[:, 3]], axis=1).astype(np.float32)
+
+
+def augment_views(aug: dict, split: str) -> list[tuple[bool, int]]:
+    """Offline views ``(hflip, angle)`` for a split; only the original view outside ``aug['splits']``.
+
+    Horizontal flip + the four 90 degree rotations give the 8 symmetries of the image.
+    """
+    if split not in aug.get("splits", []):
+        return [(False, 0)]
+    flips = [False, True] if aug.get("hflip", False) else [False]
+    return [(f, int(a)) for f in flips for a in aug.get("rotations", [0])]
+
+
+def view_image(img: np.ndarray, hflip: bool, angle: int) -> np.ndarray:
+    """Apply a view: horizontal flip first, then clockwise rotation."""
+    return rotate_image(cv2.flip(img, 1) if hflip else img, angle)
+
+
+def view_boxes(boxes: np.ndarray, width: int, height: int, hflip: bool, angle: int) -> np.ndarray:
+    """Boxes for :func:`view_image`; ``width``/``height`` are the original image size."""
+    boxes = np.asarray(boxes, dtype=np.float32).reshape(-1, 4)
+    if hflip and len(boxes):
+        boxes = flip_boxes(boxes, width)
+    return rotate_boxes(boxes, width, height, angle)
+
+
+def view_suffix(hflip: bool, angle: int) -> str:
+    return f"r{int(angle)}" + ("f" if hflip else "")
 
 
 # ----------------------------------------------------------------------------- boxes

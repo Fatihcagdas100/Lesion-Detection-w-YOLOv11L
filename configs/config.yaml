@@ -47,11 +47,13 @@ clahe:                      # 2.1.4 Filtreleme teknikleri
   tile_grid: [8, 8]
   apply_to: [density, detection]
 
-augment:                    # 90 derecelik rotasyonlarla veri çoğaltımı
+augment:                    # diske yazılan (offline) veri çoğaltımı: yatay çevirme + 90° rotasyonlar
   rotations: [0, 90, 180, 270]
-  # Rapordaki veri hacmini korumak için tüm bölümlere uygulanır. Bölme ÖNCE hasta
-  # bazında yapıldığı için aynı görüntünün kopyaları farklı bölümlere sızmaz.
-  splits: [train, val, test]
+  hflip: true               # her rotasyonun yatay çevrilmiş kopyası da yazılır (4 -> 8 görünüm)
+  # Yalnızca train: val/test orijinal görüntülerle ölçülür, metrikler kopyalarla şişmez.
+  # Rapordaki veri hacmini birebir üretmek için: [train, val, test]. Bölme ÖNCE hasta
+  # bazında yapıldığı için her iki durumda da kopyalar farklı bölümlere sızmaz.
+  splits: [train]
 
 # -----------------------------------------------------------------------------
 # 2.1.2 Meme segmentasyonu / ilgi alanı (ROI) çıkarımı - Faster R-CNN
@@ -109,6 +111,14 @@ detection:
     cos_lr: true
     lr0: 0.0002
     lrf: 0.01
+    # Eğitim sırasında (online) çoğaltma - ultralytics varsayılanları mamografiye göre ayarlandı
+    hsv_h: 0.0              # gri görüntüde renk tonu anlamsız
+    hsv_s: 0.0              # gri görüntüde doygunluk anlamsız
+    hsv_v: 0.3              # parlaklık değişimi (varsayılan 0.4)
+    degrees: 10.0           # küçük rastgele döndürme (varsayılan 0)
+    scale: 0.25             # varsayılan 0.5 küçük kalsifikasyon kutularını yok edebiliyordu
+    fliplr: 0.5
+    flipud: 0.5             # meme yönü offline rotasyonlarla zaten değişiyor
 
 # -----------------------------------------------------------------------------
 # 2.4 Yapay Arı Kolonisi (ABC) ile hiper parametre optimizasyonu (Tablo 3)
