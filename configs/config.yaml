@@ -162,6 +162,7 @@ whole:
     epochs: 100             # 1 epoch ~ 1100 görüntü (8 görünüm): karo modeline göre çok kısa
     imgsz: 1024
     batch: 3                # batch 4 @1024: 7.5-7.8 GB, 2. epoch'ta bellek taşıp ~2x yavaşladı (RTX 4060 8 GB)
+    workers: 4              # 8 dataloader süreci (~0.6 GB commit/süreç) 16 GB RAM + küçük sayfa dosyasında tıkandı
     optimizer: AdamW
     warmup_epochs: 3
     close_mosaic: 10
