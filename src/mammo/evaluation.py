@@ -135,16 +135,32 @@ def hit_matrix(pred: np.ndarray, gt: np.ndarray, iou_thr: float) -> np.ndarray:
     return (iou >= iou_thr) | centre
 
 
-def image_events(scores: np.ndarray, hits: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+def centres_in(pred: np.ndarray, regions: np.ndarray) -> np.ndarray:
+    """``(n_pred,)`` bool: the centre of each prediction lies inside one of ``regions``."""
+    pred = np.asarray(pred, np.float32).reshape(-1, 4)
+    regions = np.asarray(regions, np.float32).reshape(-1, 4)
+    if len(pred) == 0 or len(regions) == 0:
+        return np.zeros(len(pred), bool)
+    cx, cy = ((pred[:, 0] + pred[:, 2]) / 2)[:, None], ((pred[:, 1] + pred[:, 3]) / 2)[:, None]
+    r = regions[None]
+    return ((cx >= r[..., 0]) & (cx <= r[..., 2]) & (cy >= r[..., 1]) & (cy <= r[..., 3])).any(axis=1)
+
+
+def image_events(scores: np.ndarray, hits: np.ndarray, ignored: np.ndarray | None = None
+                 ) -> tuple[np.ndarray, np.ndarray]:
     """Per-image FROC events for one class.
 
-    Returns ``(fp_scores, gt_scores)``: the scores of predictions that hit nothing (false positives)
-    and, for every GT lesion, the highest score of a prediction that hits it (``-inf`` if none).
+    Returns ``(fp_scores, gt_scores)``: the scores of predictions that hit nothing (false positives;
+    those flagged in ``ignored``, e.g. on an isolated calcification, are dropped instead) and, for
+    every GT lesion, the highest score of a prediction that hits it (``-inf`` if none).
     A lesion is detected at threshold ``t`` iff its score >= t.
     """
     scores = np.asarray(scores, np.float32).reshape(-1)
     n_gt = hits.shape[1]
-    fp_scores = scores[~hits.any(axis=1)] if len(scores) else np.zeros(0, np.float32)
+    miss = ~hits.any(axis=1)
+    if ignored is not None:
+        miss &= ~np.asarray(ignored, bool)
+    fp_scores = scores[miss] if len(scores) else np.zeros(0, np.float32)
     gt_scores = np.full(n_gt, -np.inf, np.float32)
     for j in range(n_gt):
         if hits[:, j].any():
@@ -218,10 +234,13 @@ def evaluate_images(cfg: dict, weights: str | Path | None, split: str = "val", o
                                               conf=float(ecfg.get("min_conf", 0.01)))
         gboxes = np.array([l["box"] for l in rec["lesions"]], np.float32).reshape(-1, 4)
         gcls = np.array([l["cls"] for l in rec["lesions"]], np.int64)
+        ign = rec.get("ignore", [])
+        iboxes = np.array([l["box"] for l in ign], np.float32).reshape(-1, 4)
+        icls = np.array([l["cls"] for l in ign], np.int64)
         for c in fp:
             pm, gm = cls == c, gcls == c
             hits = hit_matrix(boxes[pm], gboxes[gm], iou_thr)
-            f, g = image_events(scores[pm], hits)
+            f, g = image_events(scores[pm], hits, centres_in(boxes[pm], iboxes[icls == c]))
             fp[c].append(f)
             gt[c].append(g)
         per_image.append({"id": rec["id"], "density": rec["density"], "n_pred": int(len(boxes)),

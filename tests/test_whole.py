@@ -59,3 +59,37 @@ def test_route_handles_missing_sources():
     assert c.tolist() == [MASS]
     b, s, c = route_predictions(None, None, [MASS])
     assert len(b) == 0 and b.shape == (0, 4)
+
+
+def test_pretrain_dataset_external_train_inbreast_val(tmp_path):
+    import json
+
+    import cv2
+
+    from mammo.whole import build_pretrain_dataset, whole_data_yaml
+
+    classes = ["mass", "calcification"]
+    roi = tmp_path / "processed" / "roi"
+    ext = tmp_path / "external" / "cbis"
+    for d in (roi / "images", ext / "images"):
+        d.mkdir(parents=True)
+    img = np.zeros((400, 300), np.uint8)
+    img[50:350, 0:250] = 100
+    for p in (roi / "images" / "a.png", roi / "images" / "b.png", ext / "images" / "c.png"):
+        cv2.imwrite(str(p), img)
+    rec = lambda i, les: {"id": i, "image": f"images/{i}.png", "width": 300, "height": 400,  # noqa: E731
+                          "annotated": True, "lesions": les, "ignore": []}
+    (roi / "metadata.json").write_text(json.dumps({"classes": classes, "images": [
+        rec("a", [{"cls": 0, "box": [10, 10, 60, 60]}]), rec("b", [])]}))
+    (tmp_path / "processed" / "splits.json").write_text(json.dumps({"a": "val", "b": "train"}))
+    (ext / "metadata.json").write_text(json.dumps({"classes": classes, "images": [
+        rec("c", [{"cls": 0, "box": [100, 100, 200, 200]}, {"cls": 1, "box": [20, 20, 40, 40]}])]}))
+    cfg = {"paths": {"processed": str(tmp_path / "processed"), "datasets": str(tmp_path / "ds"),
+                     "external": str(tmp_path / "external")},
+           "augment": {"rotations": [0, 90], "hflip": True, "splits": ["train"]},
+           "whole": {"classes": ["mass", "calcification"], "max_side": 200}}
+    summary = build_pretrain_dataset(cfg, ["cbis", "vindr"])  # vindr missing -> skipped
+    assert summary["train"]["images"] == 1  # external, one view only; INbreast train image excluded
+    assert summary["val"]["images"] == 1 and summary["test"].get("images", 0) == 0
+    assert summary["train"]["boxes_mass"] == 1 and summary["train"]["boxes_calcification"] == 1
+    assert whole_data_yaml(cfg, "whole_pretrain").exists()

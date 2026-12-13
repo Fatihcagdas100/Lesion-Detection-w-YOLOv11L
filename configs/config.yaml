@@ -16,6 +16,7 @@ paths:
   runs: runs                          # eğitim çıktıları (ultralytics run klasörleri)
   models: models                      # nihai ağırlıklar
   results: results                    # metrik tabloları ve tahminler
+  external: data/external             # ön eğitim için dönüştürülmüş dış veri setleri (CBIS-DDSM, VinDr-Mammo)
 
 # -----------------------------------------------------------------------------
 # 2.1 Veri seti (INbreast)
@@ -34,7 +35,22 @@ inbreast:
     calcification: [Calcification, Calcifications, Cluster]
   point_box_size: 16        # tek noktalı işaretlemeler (ör. mikrokalsifikasyon) için kutu kenarı (px)
   min_box_size: 8           # bundan küçük kutular bu boyuta genişletilir (px)
+  pixel_spacing_mm: 0.07    # INbreast dedektör piksel boyutu (70 µm)
   intensity_percentiles: [0.5, 99.5]   # 14-bit DICOM -> 8-bit normalizasyonu
+
+# Kalsifikasyon hedefi: INbreast her kalsifikasyonu tek tek işaretliyor, CBIS-DDSM/VinDr ise kümeyi.
+# cluster: yakın kalsifikasyonlar (kutular arası boşluk <= distance_mm, tek bağlantı) en az min_count
+# taneyse ya da radyoloğun "Cluster" ROI'sine değiyorsa tek küme kutusu olur; daha küçük gruplar
+# (izole kalsifikasyonlar) hedef değil, değerlendirmede "yok say" bölgesi. individual: eski davranış.
+calcification:
+  mode: cluster
+  distance_mm: 5.0          # 5 mm: INbreast'te 165 görüntüde 460 küme, medyan 10 mm
+  min_count: 3              # klinik tanım: >= 3 kalsifikasyon
+  margin_mm: 1.0
+  cluster_names: [Cluster]  # radyoloğun çizdiği küme ROI'leri (inbreast.classes içinde de olmalı)
+
+external:                   # dış veri setleri (python main.py external-cbis / external-vindr)
+  max_side: 1536            # meme kırpımı bu uzun kenara küçültülerek kaydedilir (disk: ~1 MB/görüntü; model 1024-1280 px)
 
 split:                      # hasta bazında, yoğunluğa göre tabakalı bölme
   train: 0.70
@@ -135,7 +151,9 @@ detection:
 # -----------------------------------------------------------------------------
 whole:
   enabled: true             # false -> tüm sınıflar karo modelinden
-  classes: [mass]
+  # Kalsifikasyon kümeleri (calcification.mode: cluster) 1024'te ~20-150 px: bu model ikisini de öğrenir,
+  # karo modeli gerekmez. Yalnızca [mass] -> kalsifikasyon karo modelinden gelir.
+  classes: [mass, calcification]
   combine: false            # true -> bu sınıflarda iki modelin tahminleri NMS ile birleştirilir
   max_side: 1024            # 1024'te kitleler ~35-325 px (medyan ~107)
   model: yolo26l.pt
@@ -158,6 +176,18 @@ whole:
     scale: 0.3
     fliplr: 0.5
     flipud: 0.5
+  # Ön eğitim (whole-train --pretrain): CBIS-DDSM + VinDr-Mammo, görüntü başına tek görünüm,
+  # çoğaltma yalnızca online. train ayarlarının üzerine yazılır.
+  pretrain_train:
+    epochs: 40
+    patience: 10
+    close_mosaic: 5
+  # İnce ayar (whole-train --init <ön eğitimli ağırlık>): INbreast, daha düşük öğrenme oranı
+  finetune_train:
+    epochs: 60
+    patience: 20
+    warmup_epochs: 1
+    lr0: 0.0001
 
 # -----------------------------------------------------------------------------
 # 2.4 Yapay Arı Kolonisi (ABC) ile hiper parametre optimizasyonu (Tablo 3)

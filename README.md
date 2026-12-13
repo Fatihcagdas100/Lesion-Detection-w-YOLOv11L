@@ -95,6 +95,27 @@ python main.py predict --source data/raw/INbreast/AllDICOMs/20586908_6c613a14b80
 
 ABC araması kesintiye uğrarsa aynı komutu tekrar çalıştırın. Değerlendirmeler diskte önbelleğe alınır ve rastgelelik tohumlu olduğu için arama kaldığı yerden devam eder.
 
+### Bütün meme modeli, kalsifikasyon kümeleri ve dış veriyle ön eğitim
+
+Rapordaki karo tabanlı akışın yanında, daha iyi sonuç için şu akış eklendi:
+
+- **Kalsifikasyon kümeleri** (`calcification.mode: cluster`): INbreast her kalsifikasyonu tek tek işaretler. Yakın kalsifikasyonlar (kutular arası boşluk ≤ 5 mm, en az 3 tane ya da radyoloğun "Cluster" ROI'si) tek küme kutusuna birleştirilir. İzole kalsifikasyonlar hedef değildir; değerlendirmede bu bölgelerdeki tahminler yanlış pozitif sayılmaz. CBIS-DDSM ve VinDr-Mammo da kümeyi tek bölge olarak işaretlediği için üç veri seti aynı hedefi kullanır.
+- **Bütün meme modeli** (`whole`): ROI kırpımı 1024 px'e küçültülür ve kitle ile kalsifikasyon kümesi bu ölçekte tespit edilir. Karolar 640 px'te kitleleri bölüyordu. `whole.classes` tüm sınıfları kapsıyorsa karo modeli kullanılmaz.
+- **Dış veriyle ön eğitim:** CBIS-DDSM (Kaggle JPEG sürümü) ve VinDr-Mammo (PhysioNet, credentialed erişim) INbreast formatına çevrilir. Model önce bu verilerle, ardından INbreast ile ince ayar yapılarak eğitilir. Seçim ve değerlendirme her zaman INbreast val/test ile yapılır.
+- **Görüntü düzeyinde FROC** (`froc`): her görüntü bütünüyle taranır. Sınıf başına, görüntü başına yanlış pozitif sayısına karşı duyarlılık raporlanır.
+
+```bash
+python main.py prepare && python main.py roi-crop        # kümeler prepare sırasında oluşturulur
+python main.py whole-build                               # INbreast, 8 görünüm
+python main.py external-cbis --zip data/download/cbis_ddsm/cbis_ddsm.zip
+python tools/fetch_vindr.py --user <physionet-kullanıcı-adı>   # yalnızca kutulu görüntüler + 400 normal
+python main.py external-vindr
+python main.py whole-build --pretrain                    # train: CBIS + VinDr, val/test: INbreast
+python main.py whole-train --pretrain                    # -> models/detection/base/whole_pretrain.pt
+python main.py whole-train --init models/detection/base/whole_pretrain.pt   # INbreast ince ayar
+python main.py froc --split val
+```
+
 ## ABC (Yapay Arı Kolonisi) optimizasyonu
 
 | Ayar | Değer |
@@ -113,6 +134,7 @@ Komşu çözüm, Karaboga & Basturk (2007)'deki gibi $v_{ij} = x_{ij} + \phi_{ij
 
 - **Hasta bazlı bölme:** Bölme, rotasyon ve tiling'den **önce** ve hasta düzeyinde yapılır. Böylece aynı görüntünün döndürülmüş kopyaları, karoları veya aynı hastanın diğer görüntüsü farklı bölümlere düşmez (veri sızıntısı olmaz). Bölme tüm aşamalarda ortaktır.
 - **Veri çoğaltımı:** Diske yazılan çoğaltma (yatay çevirme × 4 rotasyon = 8 görünüm) varsayılan olarak yalnızca train bölümüne uygulanır (`augment.splits`). Val/test orijinal görüntülerle ölçülür; rapordaki veri hacmini birebir üretmek için `augment.splits: [train, val, test]` verin. Eğitim sırasındaki ultralytics çoğaltması mamografiye göre ayarlıdır (`detection.train` altında `hsv_*`, `degrees`, `scale`, `flip*`): gri görüntüde anlamsız renk çoğaltması kapalı, `scale` küçük kalsifikasyonlar kaybolmasın diye 0.25'e düşürüldü.
+- **Dış veri ve disk:** `tools/fetch_vindr.py` her DICOM'u indirdikten hemen sonra 2048 px PNG'ye çevirip siler; tüm veri seti (338 GB) yerine yaklaşık 1800 görüntü (~2,6 GB) diske yazılır. `external-cbis` görüntüleri zip içinden okur, zip'i açmaz.
 - **Eksik anotasyonlar:** `AllXML` eksikse kök dizine `annotated_ids.txt` (tam sürümde XML'i olan dosya id'leri) koyun. XML'i eksik görüntüler tespit veri setine "lezyonsuz" diye girmez, yoğunluk sınıflandırmasında kullanılmaya devam eder.
 - **`dropout`:** Ultralytics'te `dropout` yalnızca sınıflandırma başlığında kullanılır, tespit modellerinde etkisi yoktur. Rapordaki arama uzayına sadık kalmak için listede tutuldu; çıkarmak için `abc.search_space` altından silebilirsiniz.
 - **`box` / `cls` aralıkları:** Rapordaki aralıklar (box 0.02–0.5, cls 0.2–4.0) YOLOv5 ölçeğindedir. YOLO11'in varsayılanları `box=7.5`, `cls=0.5`'tir; `box` < 0.5 kutu kaybını DFL ve sınıf kaybına göre çok zayıflatır. Aralıklar `abc.search_space` altından değiştirilebilir.

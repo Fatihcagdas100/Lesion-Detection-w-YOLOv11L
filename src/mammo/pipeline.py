@@ -35,6 +35,7 @@ class MammoPipeline:
         self.density_model = YOLO(str(dw))
         self.stage = stage or cfg["inference"].get("stage", "auto")
         self._detectors: dict[str, object] = {}
+        self.classes = list(cfg["inbreast"]["classes"].keys())
         self.whole_model, self.whole_stage = self._whole_detector()
 
     def _stage_order(self) -> list[str]:
@@ -52,9 +53,14 @@ class MammoPipeline:
         print("[warn] whole-breast detector not found - masses come from the tile detector")
         return None, None
 
+    def _covers_all(self) -> bool:
+        return self.whole_model is not None and             set(self.cfg["whole"].get("classes", [])) >= set(self.cfg["inbreast"]["classes"])
+
     def _detector(self, density: str):
         from ultralytics import YOLO
 
+        if self._covers_all():
+            return None, None
         letter = group_for_density(self.cfg, density)
         if letter not in self._detectors:
             order = self._stage_order()
@@ -76,7 +82,7 @@ class MammoPipeline:
         return names[int(probs.argmax())], {names[i]: float(p) for i, p in enumerate(probs)}
 
     def detect(self, model, img: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-        ids = whole_class_ids(self.cfg, list(model.names.values())) if self.whole_model is not None else []
+        ids = whole_class_ids(self.cfg, self.classes) if self.whole_model is not None else []
         return combined_predict(img, self.cfg, model, self.whole_model, ids)
 
     def __call__(self, image: str | Path | np.ndarray) -> dict:
@@ -95,7 +101,7 @@ class MammoPipeline:
             "detector_stage": stage,
             "whole_detector_stage": self.whole_stage,
             "detections": [
-                {"class": model.names[int(c)], "class_id": int(c), "score": float(s),
+                {"class": self.classes[int(c)], "class_id": int(c), "score": float(s),
                  "box": [round(float(v), 1) for v in b]}
                 for b, s, c in zip(boxes, scores, classes)
             ],

@@ -173,6 +173,27 @@ def breast_bbox_otsu(img: np.ndarray, max_threshold: int = 20) -> tuple[int, int
     )
 
 
+def breast_bbox_film(img: np.ndarray) -> tuple[int, int, int, int]:
+    """Breast box on scanned film (CBIS-DDSM): the background is not exactly 0 and carries scanner
+    noise, film edges and lead markers, so :func:`breast_bbox_otsu`'s "non-zero = breast" rule
+    keeps the whole film. A low blurred threshold (half of Otsu, clipped to 15-40) plus an opening
+    separates the breast from those; the largest component is the breast."""
+    h, w = img.shape[:2]
+    s = 512.0 / max(h, w)
+    small = cv2.resize(img, (max(1, int(w * s)), max(1, int(h * s))), interpolation=cv2.INTER_AREA)
+    blur = cv2.GaussianBlur(small, (9, 9), 0)
+    otsu, _ = cv2.threshold(blur, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
+    mask = (blur > float(np.clip(otsu * 0.5, 15, 40))).astype(np.uint8) * 255
+    mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, np.ones((9, 9), np.uint8))
+    n, _, stats, _ = cv2.connectedComponentsWithStats(mask, connectivity=8)
+    if n <= 1:
+        return 0, 0, w, h
+    i = 1 + int(np.argmax(stats[1:, cv2.CC_STAT_AREA]))
+    x, y, bw, bh = stats[i, :4]
+    return (int(max(0, np.floor(x / s))), int(max(0, np.floor(y / s))),
+            int(min(w, np.ceil((x + bw) / s))), int(min(h, np.ceil((y + bh) / s))))
+
+
 # ----------------------------------------------------------------------------- resizing
 def resize_max_side(img: np.ndarray, max_side: int) -> tuple[np.ndarray, float]:
     h, w = img.shape[:2]

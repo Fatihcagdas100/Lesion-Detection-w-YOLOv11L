@@ -316,6 +316,9 @@ def crop_all(cfg: dict) -> Path:
         shifted, keep = clip_and_filter(boxes, crop, cfg["roi"]["min_lesion_visibility"], min_side=1.0)
         lost += int((~keep).sum())
         kept = [l for l, k in zip(rec["lesions"], keep) if k]
+        ign = rec.get("ignore", [])
+        ign_boxes, ign_keep = clip_and_filter(np.array([l["box"] for l in ign], np.float32).reshape(-1, 4),
+                                              crop, 0.01, min_side=1.0)
         new = dict(rec)
         new.update(
             image=f"images/{rec['id']}.png",
@@ -323,6 +326,8 @@ def crop_all(cfg: dict) -> Path:
             width=x2 - x1,
             height=y2 - y1,
             lesions=[{**l, "box": [float(v) for v in b]} for l, b in zip(kept, shifted)],
+            ignore=[{**l, "box": [float(v) for v in b]}
+                    for l, b in zip([l for l, k in zip(ign, ign_keep) if k], ign_boxes)],
         )
         records.append(new)
 

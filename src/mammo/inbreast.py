@@ -27,6 +27,7 @@ from pathlib import Path
 import numpy as np
 from tqdm import tqdm
 
+from .clusters import calc_cfg, cluster_lesions
 from .config import ACR_TO_LETTER
 from .io_utils import imwrite, normalize_to_uint8, read_dicom, save_json
 
@@ -160,7 +161,14 @@ def prepare_inbreast(cfg: dict) -> Path:
         for alias in aliases:
             name_to_class[alias.lower()] = (cls_idx, cls_name)
 
+    classes = list(icfg["classes"].keys())
+    ccfg = calc_cfg(cfg)
+    calc_idx = classes.index("calcification") if "calcification" in classes else None
+    clustering = ccfg["mode"] == "cluster" and calc_idx is not None
+    spacing = float(icfg.get("pixel_spacing_mm", 0.07))
+
     records, ignored_names, class_counts = [], Counter(), Counter()
+    final_counts, n_ignore = Counter(), 0
     for dcm in tqdm(dicoms, desc="INbreast -> PNG"):
         m = FNAME_RE.match(dcm.name)
         if not m:
@@ -193,6 +201,13 @@ def prepare_inbreast(cfg: dict) -> Path:
                 lesions.append({"cls": hit[0], "name": roi["name"], "box": box})
                 class_counts[hit[1]] += 1
 
+        ignore = []
+        if clustering:
+            lesions, ignore = cluster_lesions(lesions, calc_idx, spacing, ccfg, w, h)
+            n_ignore += len(ignore)
+        for l in lesions:
+            final_counts[classes[l["cls"]]] += 1
+
         meta = table.get(fid, {})
         acr = meta.get("acr")
         records.append(
@@ -209,17 +224,21 @@ def prepare_inbreast(cfg: dict) -> Path:
                 "image": f"images/{fid}.png",
                 "annotated": annotated,
                 "lesions": lesions,
+                "ignore": ignore,
             }
         )
 
     save_json(
         out_dir / "metadata.json",
-        {"classes": list(icfg["classes"].keys()), "images": records},
+        {"classes": classes, "images": records},
     )
     dens = Counter(r["density"] for r in records)
     print(f"\n{len(records)} images, {len({r['patient'] for r in records})} patients")
     print("density:", dict(sorted(dens.items(), key=lambda kv: str(kv[0]))))
-    print("lesion boxes per class:", dict(class_counts))
+    print("annotated ROIs per class:", dict(class_counts))
+    if clustering:
+        print(f"calcifications grouped into clusters (link {ccfg['distance_mm']} mm, >= {ccfg['min_count']}): "
+              f"targets per class {dict(final_counts)}, {n_ignore} isolated groups kept as ignore regions")
     unknown = sum(not r["annotated"] for r in records)
     if unknown:
         print(f"{unknown} images have no lesion annotations (XML missing) - excluded from detection")

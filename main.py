@@ -51,9 +51,19 @@ def main(argv=None):
     p.add_argument("--density", **dens)
     p.add_argument("--stage", choices=["base", "abc"], default="base",
                    help="base = Table 2 params, abc = params found by the ABC search")
-    sub.add_parser("whole-build", parents=[common], help="9b. build the whole-breast (downscaled) mass dataset")
-    p = sub.add_parser("whole-train", parents=[common], help="10b. train the whole-breast mass detector")
+    p = sub.add_parser("external-cbis", parents=[common], help="convert CBIS-DDSM (Kaggle JPEG zip) for pre-training")
+    p.add_argument("--zip", default="data/download/cbis_ddsm/cbis_ddsm.zip")
+    p.add_argument("--csv-dir", default=None, help="folder with the CBIS csv files (default: read from the zip)")
+    p = sub.add_parser("external-vindr", parents=[common], help="convert VinDr-Mammo (tools/fetch_vindr.py output)")
+    p.add_argument("--raw", default="data/raw/VinDr")
+    p.add_argument("--csv-dir", default="data/download/vindr_mammo")
+    p = sub.add_parser("whole-build", parents=[common], help="9b. build the whole-breast (downscaled) dataset")
+    p.add_argument("--pretrain", action="store_true", help="external datasets as train, INbreast val/test")
+    p.add_argument("--sources", nargs="+", default=["cbis", "vindr"], help="external datasets for --pretrain")
+    p = sub.add_parser("whole-train", parents=[common], help="10b. train the whole-breast detector")
     p.add_argument("--stage", choices=["base", "abc"], default="base")
+    p.add_argument("--pretrain", action="store_true", help="train on the external pre-training set")
+    p.add_argument("--init", default=None, help="fine-tune from these weights (e.g. models/detection/base/whole_pretrain.pt)")
     p = sub.add_parser("abc", parents=[common], help="11. ABC hyper-parameter search (then det-train --stage abc)")
     p.add_argument("--density", **dens)
     p.add_argument("--no-final-train", action="store_true", help="only search, do not train the final model")
@@ -112,12 +122,21 @@ def main(argv=None):
         from mammo.detection import train_detector
         for letter in _groups(args, cfg):
             train_detector(cfg, letter, args.stage)
+    elif args.cmd == "external-cbis":
+        from mammo.external import convert_cbis
+        convert_cbis(cfg, args.zip, args.csv_dir)
+    elif args.cmd == "external-vindr":
+        from mammo.external import convert_vindr
+        convert_vindr(cfg, args.raw, args.csv_dir)
     elif args.cmd == "whole-build":
-        from mammo.whole import build_whole_dataset
-        build_whole_dataset(cfg)
+        from mammo.whole import build_pretrain_dataset, build_whole_dataset
+        if args.pretrain:
+            build_pretrain_dataset(cfg, args.sources)
+        else:
+            build_whole_dataset(cfg)
     elif args.cmd == "whole-train":
         from mammo.whole import train_whole
-        train_whole(cfg, args.stage)
+        train_whole(cfg, args.stage, args.pretrain, args.init)
     elif args.cmd == "abc":
         from mammo.detection import train_detector
         from mammo.hpo import optimize_density
@@ -138,9 +157,10 @@ def main(argv=None):
                 return None if given.lower() == "none" else given
             return default
 
-        weights = pick(args.weights, det_weights(cfg, POOLED, args.stage))
         ww = whole_weights(cfg, args.stage)
         whole = pick(args.whole_weights, ww if whole_enabled(cfg) and ww.exists() else None)
+        covers_all = whole is not None and set(cfg["whole"].get("classes", [])) >= set(cfg["inbreast"]["classes"])
+        weights = pick(args.weights, None if covers_all else det_weights(cfg, POOLED, args.stage))
         evaluate_images(cfg, weights, args.split, args.name, whole)
     elif args.cmd == "predict":
         from mammo.pipeline import predict
